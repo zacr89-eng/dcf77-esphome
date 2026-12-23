@@ -1,6 +1,7 @@
 #pragma once
 
 #include "esphome/core/component.h"
+#include "esphome/core/gpio.h"
 #include "esphome/core/hal.h"
 #include "esphome/components/binary_sensor/binary_sensor.h"
 #include "esphome/components/sensor/sensor.h"
@@ -13,8 +14,9 @@ namespace dcf77_decoder {
 
 class Dcf77Decoder : public Component {
  public:
-  void set_pin(int pin) { pin_number_ = pin; }
-  void set_inverted(bool inverted) { inverted_ = inverted; }
+  void set_pin(GPIOPin *pin) { pin_ = pin; }
+  void set_display_offset(int hours) { display_offset_h_ = hours; }
+  void set_display_label(const char *label) { display_label_ = label; }
   void set_frame_valid_sensor(binary_sensor::BinarySensor *s) { frame_valid_ = s; }
   void set_valid_frames_sensor(sensor::Sensor *s) { valid_frames_ = s; }
   void set_invalid_frames_sensor(sensor::Sensor *s) { invalid_frames_ = s; }
@@ -22,6 +24,7 @@ class Dcf77Decoder : public Component {
 
   void setup() override;
   void loop() override;
+  void dump_config() override;
   float get_setup_priority() const override { return setup_priority::DATA; }
 
   bool has_fix() const { return has_fix_; }
@@ -34,10 +37,13 @@ class Dcf77Decoder : public Component {
   void handle_edge_();
   bool validate_frame_(uint64_t bits, int &year, int &month, int &day, int &hour,
                        int &minute, int &zone_offset);
-  static int64_t days_from_civil_(int y, unsigned m, unsigned d);
 
-  int pin_number_{-1};
+  GPIOPin *pin_{nullptr};
+  // кэш номера пина/инверсии: в ISR не трогаем виртуальные методы GPIOPin
+  int pin_num_{-1};
   bool inverted_{false};
+  int display_offset_h_{3};
+  const char *display_label_{"MSK"};
   binary_sensor::BinarySensor *frame_valid_{nullptr};
   sensor::Sensor *valid_frames_{nullptr};
   sensor::Sensor *invalid_frames_{nullptr};

@@ -1,11 +1,14 @@
 #pragma once
 
 #include "esphome/core/component.h"
+#include "esphome/core/gpio.h"
 #include "esphome/core/hal.h"
 #include "esphome/components/i2c/i2c.h"
 #include "esphome/components/sensor/sensor.h"
 #include "esphome/components/text_sensor/text_sensor.h"
 
+#include <cmath>
+#include <cstdint>
 #include <ctime>
 #include <string>
 
@@ -14,7 +17,7 @@ namespace dcf77_clock {
 
 class Dcf77Clock : public Component, public i2c::I2CDevice {
  public:
-  void set_sqw_pin(int pin) { sqw_pin_ = pin; }
+  void set_sqw_pin(GPIOPin *pin) { sqw_pin_ = pin; }
   void set_sync_interval(uint32_t s) { sync_interval_ = s; }
   void set_dcf_priority(uint32_t minutes) { dcf_priority_ms_ = minutes * 60000UL; }
   void set_ntp_allowed(bool allowed) { ntp_allowed_ = allowed; }
@@ -23,6 +26,8 @@ class Dcf77Clock : public Component, public i2c::I2CDevice {
     if (ms > 200) ms = 200;
     offset_ms_ = ms;
   }
+  void set_display_offset(int hours) { display_offset_h_ = hours; }
+  void set_display_label(const char *label) { display_label_ = label; }
   void set_rtc_time_sensor(text_sensor::TextSensor *s) { rtc_time_ = s; }
   void set_rtc_drift_sensor(sensor::Sensor *s) { rtc_drift_ = s; }
   void set_time_source_sensor(text_sensor::TextSensor *s) { time_source_ = s; }
@@ -40,6 +45,7 @@ class Dcf77Clock : public Component, public i2c::I2CDevice {
 
   void setup() override;
   void loop() override;
+  void dump_config() override;
   float get_setup_priority() const override { return setup_priority::DATA; }
 
   void apply_dcf_epoch(time_t epoch, uint32_t mark_us);
@@ -62,15 +68,17 @@ class Dcf77Clock : public Component, public i2c::I2CDevice {
   void accumulate_offset_(double residual);
   static int bcd_(uint8_t v) { return ((v >> 4) & 0x0F) * 10 + (v & 0x0F); }
   static uint8_t bin2bcd_(int v) { return (uint8_t) (((v / 10) << 4) | (v % 10)); }
-  static int64_t days_from_civil_(int y, unsigned m, unsigned d);
-  static time_t epoch_from_(int y, int mo, int d, int h, int mi, int sec);
 
-  int sqw_pin_{-1};
+  GPIOPin *sqw_pin_{nullptr};
+  // кэш номера пина для setup()/ISR
+  int sqw_pin_num_{-1};
   uint32_t sync_interval_{60};
   uint32_t dcf_priority_ms_{0};
   int offset_ms_{0};
   bool ntp_allowed_{false};
   bool force_ntp_once_{false};
+  int display_offset_h_{3};
+  const char *display_label_{"MSK"};
 
   text_sensor::TextSensor *rtc_time_{nullptr};
   sensor::Sensor *rtc_drift_{nullptr};
@@ -124,6 +132,13 @@ class Dcf77Clock : public Component, public i2c::I2CDevice {
   double offset_ema_{0.0};
   std::string source_{};
   std::string authority_{};
+
+  // последние опубликованные значения (не дублируем в HA без изменения)
+  uint32_t last_pub_latency_us_{UINT32_MAX};
+  uint32_t last_pub_skipped_{UINT32_MAX};
+  uint32_t last_pub_dcf_age_{UINT32_MAX};
+  uint32_t last_pub_ntp_age_{UINT32_MAX};
+  float last_pub_write_phase_{NAN};
 };
 
 }  // namespace dcf77_clock

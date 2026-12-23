@@ -1,5 +1,6 @@
 #include "dcf77_transmitter.h"
 #include "esphome/core/log.h"
+#include "esphome/components/dcf77_common/dcf77_util.h"
 
 #include <sys/time.h>
 #include <cstdio>
@@ -23,9 +24,6 @@ void Dcf77Transmitter::setup() {
 
   if (this->tx_active_ != nullptr)
     this->tx_active_->publish_state(false);
-
-  ESP_LOGCONFIG(TAG, "DCF77 transmitter started, mark level %.4f",
-                this->mark_level_);
 }
 
 void Dcf77Transmitter::timer_cb(void *arg) {
@@ -65,14 +63,14 @@ void Dcf77Transmitter::tick_() {
     const time_t next = minute_start + 60;
     this->frame_ = this->build_frame_(next);
     const int off = zone_offset_(next);
-    struct tm de, ru;
+    struct tm de, alt;
     const time_t de_t = next + off;
-    const time_t ru_t = next + 3 * 3600;
+    const time_t alt_t = next + (time_t) this->display_offset_h_ * 3600;
     gmtime_r(&de_t, &de);
-    gmtime_r(&ru_t, &ru);
+    gmtime_r(&alt_t, &alt);
     char tmp[48];
-    snprintf(tmp, sizeof(tmp), "DE %02d:%02d | MSK %02d:%02d", de.tm_hour,
-             de.tm_min, ru.tm_hour, ru.tm_min);
+    snprintf(tmp, sizeof(tmp), "DE %02d:%02d | %s %02d:%02d", de.tm_hour,
+             de.tm_min, this->display_label_, alt.tm_hour, alt.tm_min);
     InterruptLock lock;
     memcpy(this->text_buf_, tmp, sizeof(this->text_buf_));
     this->text_pending_ = true;
@@ -80,7 +78,7 @@ void Dcf77Transmitter::tick_() {
 
   float level;
   if (s == 59) {
-    level = FULL_LEVEL;  // метка минуты: провала нет
+    level = FULL_LEVEL;  // метка минуты: на 59-й секунде провала нет
   } else {
     const int bit = (int) ((this->frame_ >> s) & 1ULL);
     const long mark_ms = bit ? 200 : 100;
@@ -90,21 +88,12 @@ void Dcf77Transmitter::tick_() {
   this->active_now_ = true;
 }
 
-int64_t Dcf77Transmitter::days_from_civil_(int y, unsigned m, unsigned d) {
-  y -= m <= 2;
-  const int era = (y >= 0 ? y : y - 399) / 400;
-  const unsigned yoe = static_cast<unsigned>(y - era * 400);
-  const unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
-  const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-  return era * 146097LL + static_cast<int64_t>(doe) - 719468;
-}
-
 int Dcf77Transmitter::zone_offset_(time_t utc) {
   struct tm t;
   gmtime_r(&utc, &t);
   const int y = t.tm_year + 1900;
   auto last_sunday = [&](int month) -> time_t {
-    const int64_t d31 = days_from_civil_(y, month, 31);
+    const int64_t d31 = dcf77_common::days_from_civil(y, month, 31);
     const int wd = (int) ((d31 + 4) % 7);
     return (d31 - wd) * 86400 + 3600;
   };
@@ -114,6 +103,9 @@ int Dcf77Transmitter::zone_offset_(time_t utc) {
 }
 
 uint64_t Dcf77Transmitter::build_frame_(time_t next_minute_utc) {
+  // NOTE: в переходную минуту DST offset меняется сразу. По стандарту
+  // старый offset передаётся ещё минуту, а переход анонсируется битами
+  // 17/18 заранее; приёмник в эту минуту может перепрыгнуть дважды.
   const int off = zone_offset_(next_minute_utc);
   const time_t local = next_minute_utc + off;
   struct tm t;
@@ -178,6 +170,13 @@ void Dcf77Transmitter::loop() {
     this->tx_active_->publish_state(active);
     this->last_pub_active_ = active;
   }
+}
+
+void Dcf77Transmitter::dump_config() {
+  ESP_LOGCONFIG(TAG, "DCF77 Transmitter:");
+  ESP_LOGCONFIG(TAG, "  Mark level: %.4f", this->mark_level_);
+  ESP_LOGCONFIG(TAG, "  Display: UTC%+d (%s)", this->display_offset_h_,
+                this->display_label_);
 }
 
 }  // namespace dcf77_transmitter

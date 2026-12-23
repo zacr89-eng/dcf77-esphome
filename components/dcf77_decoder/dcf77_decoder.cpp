@@ -1,5 +1,6 @@
 #include "dcf77_decoder.h"
 #include "esphome/core/log.h"
+#include "esphome/components/dcf77_common/dcf77_util.h"
 
 #include <driver/gpio.h>
 
@@ -13,15 +14,34 @@ static const char *const TAG = "dcf77_decoder";
 static const uint8_t BCD_WEIGHTS[8] = {1, 2, 4, 8, 10, 20, 40, 80};
 
 void Dcf77Decoder::setup() {
-  const gpio_num_t gpio = static_cast<gpio_num_t>(this->pin_number_);
+  if (this->pin_ == nullptr) {
+    ESP_LOGE(TAG, "Pin not configured");
+    this->mark_failed();
+    return;
+  }
+  if (!this->pin_->is_internal()) {
+    ESP_LOGE(TAG, "Pin must be an internal GPIO (expander pins have no ISR support)");
+    this->mark_failed();
+    return;
+  }
+  // кэш для ISR: виртуальные методы GPIOPin из прерывания не зовём
+  auto *internal_pin = static_cast<InternalGPIOPin *>(this->pin_);
+  this->pin_num_ = internal_pin->get_pin();
+  this->inverted_ = internal_pin->is_inverted();
+  this->pin_->setup();
+
+  const gpio_num_t gpio = static_cast<gpio_num_t>(this->pin_num_);
   gpio_config_t cfg = {};
-  cfg.pin_bit_mask = 1ULL << this->pin_number_;
+  cfg.pin_bit_mask = 1ULL << this->pin_num_;
   cfg.mode = GPIO_MODE_INPUT;
+  // выход приёмника push-pull, подтяжки не нужны
   cfg.pull_up_en = GPIO_PULLUP_DISABLE;
   cfg.pull_down_en = GPIO_PULLDOWN_DISABLE;
   cfg.intr_type = GPIO_INTR_ANYEDGE;
   gpio_config(&cfg);
 
+  // Если ISR-сервис уже поднят другим компонентом без IRAM-флага,
+  // получим ESP_ERR_INVALID_STATE и обработчик будет исполняться из flash.
   esp_err_t err = gpio_install_isr_service(ESP_INTR_FLAG_IRAM);
   if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
     ESP_LOGE(TAG, "gpio_install_isr_service failed: %d", (int) err);
@@ -34,8 +54,6 @@ void Dcf77Decoder::setup() {
   this->last_edge_us_ = micros();
   if (this->frame_valid_ != nullptr)
     this->frame_valid_->publish_state(false);
-  ESP_LOGCONFIG(TAG, "DCF77 decoder started on GPIO%d (inverted=%s)",
-                this->pin_number_, this->inverted_ ? "true" : "false");
 }
 
 void IRAM_ATTR Dcf77Decoder::gpio_isr(void *arg) {
@@ -46,13 +64,13 @@ void IRAM_ATTR Dcf77Decoder::handle_edge_() {
   const uint32_t now = micros();
   const uint32_t dur = now - this->last_edge_us_;
   this->last_edge_us_ = now;
-  const bool raw = gpio_get_level(static_cast<gpio_num_t>(this->pin_number_)) != 0;
+  const bool raw = gpio_get_level(static_cast<gpio_num_t>(this->pin_num_)) != 0;
   const bool level = raw ^ this->inverted_;
 
   if (level) {
     // фронт вверх: закончилась пауза
     if (dur > 1400000) {
-      // метка минуты (пауза ~1.8-1.9 с)
+      // метка минуты (пауза ~1.8-1.9 с, на 59-й секунде провала нет)
       if (this->bit_count_ == 59 && !this->frame_bad_) {
         this->ready_bits_ = this->bits_;
         this->ready_mark_us_ = now;  // точный момент границы минуты
@@ -119,15 +137,6 @@ bool Dcf77Decoder::validate_frame_(uint64_t bits, int &year, int &month, int &da
   return true;
 }
 
-int64_t Dcf77Decoder::days_from_civil_(int y, unsigned m, unsigned d) {
-  y -= m <= 2;
-  const int era = (y >= 0 ? y : y - 399) / 400;
-  const unsigned yoe = static_cast<unsigned>(y - era * 400);
-  const unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
-  const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-  return era * 146097LL + static_cast<int64_t>(doe) - 719468;
-}
-
 void Dcf77Decoder::loop() {
   uint64_t bits = 0;
   uint32_t mark_us = 0;
@@ -156,7 +165,7 @@ void Dcf77Decoder::loop() {
   if (have_frame) {
     int y, mo, d, h, mi, off;
     if (this->validate_frame_(bits, y, mo, d, h, mi, off)) {
-      const int64_t days = days_from_civil_(y, mo, d);
+      const int64_t days = dcf77_common::days_from_civil(y, mo, d);
       const time_t local = days * 86400 + h * 3600 + mi * 60;
       this->utc_epoch_ = local - off;
       // ВАЖНО: метка должна быть готова до публикации счётчика,
@@ -168,12 +177,13 @@ void Dcf77Decoder::loop() {
       if (this->frame_valid_ != nullptr)
         this->frame_valid_->publish_state(true);
       if (this->time_text_ != nullptr) {
-        const time_t msk = this->utc_epoch_ + 3 * 3600;
+        const time_t disp = this->utc_epoch_ + this->display_offset_h_ * 3600;
         struct tm t;
-        gmtime_r(&msk, &t);
+        gmtime_r(&disp, &t);
         char buf[40];
-        snprintf(buf, sizeof(buf), "%02d.%02d.%04d %02d:%02d MSK", t.tm_mday,
-                 t.tm_mon + 1, t.tm_year + 1900, t.tm_hour, t.tm_min);
+        snprintf(buf, sizeof(buf), "%02d.%02d.%04d %02d:%02d %s", t.tm_mday,
+                 t.tm_mon + 1, t.tm_year + 1900, t.tm_hour, t.tm_min,
+                 this->display_label_);
         this->time_text_->publish_state(buf);
       }
       const uint32_t age_us = (uint32_t) (micros() - mark_us);
@@ -200,6 +210,13 @@ void Dcf77Decoder::loop() {
     this->invalid_frames_->publish_state(this->invalid_count_);
     this->last_pub_invalid_ = this->invalid_count_;
   }
+}
+
+void Dcf77Decoder::dump_config() {
+  ESP_LOGCONFIG(TAG, "DCF77 Decoder:");
+  LOG_PIN("  Pin: ", this->pin_);
+  ESP_LOGCONFIG(TAG, "  Display: UTC%+d (%s)", this->display_offset_h_,
+                this->display_label_);
 }
 
 }  // namespace dcf77_decoder

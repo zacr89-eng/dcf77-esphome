@@ -1,5 +1,6 @@
 import esphome.codegen as cg
 import esphome.config_validation as cv
+from esphome import pins
 from esphome.components import i2c, sensor, text_sensor
 from esphome.const import (
     CONF_ID,
@@ -12,7 +13,7 @@ from esphome.const import (
 )
 
 DEPENDENCIES = ["i2c"]
-AUTO_LOAD = ["sensor", "text_sensor"]
+AUTO_LOAD = ["sensor", "text_sensor", "dcf77_common"]
 
 dcf77_clock_ns = cg.esphome_ns.namespace("dcf77_clock")
 Dcf77Clock = dcf77_clock_ns.class_("Dcf77Clock", cg.Component, i2c.I2CDevice)
@@ -20,6 +21,8 @@ Dcf77Clock = dcf77_clock_ns.class_("Dcf77Clock", cg.Component, i2c.I2CDevice)
 CONF_SQW_PIN = "sqw_pin"
 CONF_SYNC_INTERVAL = "sync_interval"
 CONF_DCF_PRIORITY = "dcf_priority_minutes"
+CONF_DISPLAY_UTC_OFFSET = "display_utc_offset"
+CONF_DISPLAY_LABEL = "display_label"
 CONF_RTC_TIME = "rtc_time"
 CONF_RTC_DRIFT = "rtc_drift"
 CONF_TIME_SOURCE = "time_source"
@@ -38,9 +41,14 @@ CONFIG_SCHEMA = (
     cv.Schema(
         {
             cv.GenerateID(): cv.declare_id(Dcf77Clock),
-            cv.Optional(CONF_SQW_PIN): cv.int_range(min=0, max=39),
+            # SQW открыто-дреновый, схема включает подтяжку по умолчанию
+            cv.Optional(CONF_SQW_PIN): pins.gpio_input_pullup_pin_schema,
             cv.Optional(CONF_SYNC_INTERVAL, default=60): cv.int_range(min=1, max=3600),
             cv.Optional(CONF_DCF_PRIORITY, default=0): cv.int_range(min=0, max=1440),
+            cv.Optional(CONF_DISPLAY_UTC_OFFSET, default=3): cv.int_range(
+                min=-12, max=14
+            ),
+            cv.Optional(CONF_DISPLAY_LABEL, default="MSK"): cv.string,
             cv.Optional(CONF_RTC_TIME): text_sensor.text_sensor_schema(
                 icon="mdi:clock-outline",
             ),
@@ -136,9 +144,13 @@ async def to_code(config):
     var = cg.new_Pvariable(config[CONF_ID])
     await cg.register_component(var, config)
     await i2c.register_i2c_device(var, config)
-    cg.add(var.set_sqw_pin(config.get(CONF_SQW_PIN, -1)))
+    if CONF_SQW_PIN in config:
+        pin = await cg.gpio_pin_expression(config[CONF_SQW_PIN])
+        cg.add(var.set_sqw_pin(pin))
     cg.add(var.set_sync_interval(config[CONF_SYNC_INTERVAL]))
     cg.add(var.set_dcf_priority(config[CONF_DCF_PRIORITY]))
+    cg.add(var.set_display_offset(config[CONF_DISPLAY_UTC_OFFSET]))
+    cg.add(var.set_display_label(config[CONF_DISPLAY_LABEL]))
     if CONF_RTC_TIME in config:
         s = await text_sensor.new_text_sensor(config[CONF_RTC_TIME])
         cg.add(var.set_rtc_time_sensor(s))
