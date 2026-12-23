@@ -10,6 +10,7 @@ esp32:
 logger:
 
 api:
+  password: !secret dcf77__api_password
 
 ota:
   - platform: esphome
@@ -26,9 +27,6 @@ wifi:
   ap:
     ssid: "DCF77 Fallback"
     password: !secret wifi_ap_password
-
-preferences:
-  flash_write_interval: 5s
 
 i2c:
   sda: GPIO0
@@ -130,7 +128,9 @@ sensor:
         input: true
     id: dcf_pulses
     name: "Pulses per minute"
-    update_interval: 10s
+    # pulse_counter публикует число импульсов между обновлениями,
+    # поэтому интервал ровно минута — иначе имя сенсора врёт
+    update_interval: 60s
     accuracy_decimals: 0
 
 dcf77_decoder:
