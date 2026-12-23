@@ -1,0 +1,198 @@
+esphome:
+  name: dcf77
+  friendly_name: DCF77
+
+esp32:
+  variant: esp32c3
+  framework:
+    type: esp-idf
+
+logger:
+
+api:
+
+ota:
+  - platform: esphome
+    password: !secret dcf77__ota_password
+
+external_components:
+  - source:
+      type: local
+      path: components
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: "DCF77 Fallback"
+    password: !secret wifi_ap_password
+
+preferences:
+  flash_write_interval: 5s
+
+i2c:
+  sda: GPIO0
+  scl: GPIO1
+  scan: false
+  frequency: 100kHz
+
+time:
+  - platform: sntp
+    id: sntp_time
+    update_interval: 15min
+    servers:
+      - pool.ntp.org
+      - time.google.com
+    on_time_sync:
+      then:
+        - lambda: "id(dcf_clock).on_ntp_sync();"
+
+output:
+  - platform: ledc
+    id: tx_carrier
+    pin: GPIO6
+    frequency: 77500Hz
+
+number:
+  - platform: template
+    name: "DCF77 correction ms"
+    id: dcf_correction
+    icon: mdi:timer-plus-outline
+    min_value: 0
+    max_value: 200
+    step: 1
+    mode: box
+    optimistic: true
+    restore_value: true
+    initial_value: 0
+    set_action:
+      - lambda: "id(dcf_clock).set_offset_ms((int) x);"
+  - platform: template
+    name: "DCF priority minutes"
+    id: dcf_priority
+    icon: mdi:shield-clock-outline
+    min_value: 0
+    max_value: 1440
+    step: 1
+    mode: box
+    optimistic: true
+    restore_value: true
+    initial_value: 0
+    set_action:
+      - lambda: "id(dcf_clock).set_dcf_priority((uint32_t) x);"
+
+button:
+  - platform: template
+    name: "DCF77 reset calibration"
+    id: dcf_reset_cal
+    icon: mdi:restart
+    on_press:
+      - lambda: "id(dcf_clock).reset_calibration();"
+  - platform: template
+    name: "Write NTP to RTC once"
+    id: ntp_once
+    icon: mdi:clock-plus-outline
+    on_press:
+      - lambda: "id(dcf_clock).arm_ntp_once();"
+
+switch:
+  - platform: gpio
+    pin: GPIO5
+    id: dcf_power
+    name: "Receiver power"
+    inverted: true
+    restore_mode: RESTORE_DEFAULT_ON
+  - platform: template
+    name: "DCF77 TX"
+    id: dcf_tx_switch
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    turn_on_action:
+      - lambda: "id(dcf_tx).set_enabled(true);"
+    turn_off_action:
+      - lambda: "id(dcf_tx).set_enabled(false);"
+  - platform: template
+    name: "NTP to RTC"
+    id: ntp_to_rtc
+    icon: mdi:web-clock
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    turn_on_action:
+      - lambda: "id(dcf_clock).set_ntp_allowed(true);"
+    turn_off_action:
+      - lambda: "id(dcf_clock).set_ntp_allowed(false);"
+
+sensor:
+  - platform: pulse_counter
+    pin:
+      number: GPIO4
+      mode:
+        input: true
+    id: dcf_pulses
+    name: "Pulses per minute"
+    update_interval: 10s
+    accuracy_decimals: 0
+
+dcf77_decoder:
+  id: dcf_decoder
+  pin: 3
+  frame_valid:
+    name: "DCF77 locked"
+    filters:
+      - delayed_off: 180s
+  valid_frames:
+    name: "Valid frames"
+    on_value:
+      then:
+        - lambda: |-
+            if (id(dcf_decoder).has_fix()) {
+              id(dcf_clock).apply_dcf_epoch(id(dcf_decoder).utc_epoch(),
+                                            id(dcf_decoder).frame_mark_us());
+            }
+  invalid_frames:
+    name: "Invalid frames"
+  time_text:
+    name: "DCF77 time"
+
+dcf77_transmitter:
+  id: dcf_tx
+  carrier: tx_carrier
+  mark_amplitude: 15
+  tx_active:
+    name: "DCF77 TX active"
+  tx_time:
+    name: "DCF77 TX time"
+
+dcf77_clock:
+  id: dcf_clock
+  sqw_pin: 10
+  sync_interval: 60
+  dcf_priority_minutes: 0
+  rtc_time:
+    name: "RTC time"
+  rtc_drift:
+    name: "RTC drift"
+  time_source:
+    name: "Time source"
+  time_authority:
+    name: "Time authority"
+  dcf_age:
+    name: "DCF sync age"
+  ntp_age:
+    name: "NTP sync age"
+  ntp_blocked:
+    name: "NTP blocked count"
+  dcf_offset:
+    name: "DCF vs NTP offset"
+  dcf_offset_avg:
+    name: "DCF offset average"
+  dcf_delay:
+    name: "DCF processing delay"
+  temperature:
+    name: "Balcony temperature"
+  sqw_latency:
+    name: "SQW read latency"
+  sqw_skipped:
+    name: "SQW edges skipped"
+  rtc_write_phase:
+    name: "RTC write phase"
